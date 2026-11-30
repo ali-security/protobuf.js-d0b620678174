@@ -16,6 +16,10 @@ tape.test("util", function(test) {
         test.same(o, { a: 2 }, "should merge existing keys");
         util.merge(o, { a: 3 }, true);
         test.same(o, { a: 2 }, "should not merge existing keys");
+        util.merge(o, JSON.parse("{\"__proto__\":{\"marker\":true}}"));
+        test.equal(Object.getPrototypeOf(o), Object.prototype, "should keep the target object shape");
+        test.notOk(Object.prototype.hasOwnProperty.call(o, "__proto__"), "should skip reserved keys");
+        test.equal(o.marker, undefined, "should not expose skipped values");
         test.end();
     });
 
@@ -104,6 +108,86 @@ tape.test("util", function(test) {
 
         util.setProperty({}, "constructor.prototype.test", "value");
         test.is({}.test, undefined);
+
+        var objectKeys = Object.keys;
+        try {
+            util.setProperty({}, "constructor.keys", "value");
+            test.equal(Object.keys, objectKeys, "should not overwrite Object constructor properties");
+        } finally {
+            Object.keys = objectKeys;
+        }
+
+        test.end();
+    });
+
+    test.test(test.name + " - safeProp", function(test) {
+        test.equal(util.safeProp("validName"), ".validName", "should use dot notation for simple names");
+        test.equal(util.safeProp("bad\nfield").indexOf("\n"), -1, "should escape line feeds");
+        test.equal(util.safeProp("bad\rfield").indexOf("\r"), -1, "should escape carriage returns");
+        test.equal(util.safeProp("bad\u0000field").indexOf("\u0000"), -1, "should escape null bytes");
+
+        var root = protobuf.Root.fromJSON({
+            nested: {
+                Message: {
+                    fields: {
+                        "bad\nfield": { type: "string", id: 1 }
+                    }
+                }
+            }
+        });
+        var Message = root.lookupType("Message");
+        var msg = Message.create({ "bad\nfield": "ok" });
+        test.same(Message.toObject(msg), { "bad\nfield": "ok" }, "should generate usable accessors");
+
+        test.end();
+    });
+
+    test.test(test.name + " - type lookups", function(test) {
+        test.equal(Object.getPrototypeOf(protobuf.types.basic), null, "should not inherit basic type lookups");
+        test.equal(Object.getPrototypeOf(protobuf.types.defaults), null, "should not inherit default value lookups");
+        test.equal(Object.getPrototypeOf(protobuf.types.long), null, "should not inherit long type lookups");
+        test.equal(Object.getPrototypeOf(protobuf.types.mapKey), null, "should not inherit map key lookups");
+        test.equal(Object.getPrototypeOf(protobuf.types.packed), null, "should not inherit packed type lookups");
+
+        Object.prototype.notAType = 0;
+        try {
+            test.throws(function() {
+                protobuf.Root.fromJSON({
+                    nested: {
+                        Message: {
+                            fields: {
+                                value: { type: "notAType", id: 1 }
+                            }
+                        }
+                    }
+                }).resolveAll();
+            }, /no such Type or Enum/, "should ignore inherited type lookup keys");
+        } finally {
+            delete Object.prototype.notAType;
+        }
+
+        test.end();
+    });
+
+    test.test(test.name + " - utf8", function(test) {
+        var utf8 = util.utf8;
+        [
+            [0xC0, 0x80],             // U+0000 encoded as two bytes
+            [0xE0, 0x81, 0xBF],       // U+007F encoded as three bytes
+            [0xF0, 0x80, 0x9F, 0xBF], // U+07FF encoded as four bytes
+            [0xF4, 0x90, 0x80, 0x80]  // >U+10FFFF encoded as four bytes
+        ].forEach(function(bytes) {
+            var overlong = new Uint8Array(bytes);
+            test.equal(utf8.read(overlong, 0, overlong.length), "�", "should decode overlong UTF-8 sequences as replacement characters");
+
+            var message = new Uint8Array(bytes.length + 1);
+            message[0] = bytes.length;
+            message.set(bytes, 1);
+            test.equal(protobuf.Reader.create(message).string(), "�", "should decode overlong UTF-8 strings as replacement characters");
+        });
+
+        var valid = new Uint8Array([0x41, 0xC2, 0xA9, 0xE2, 0x82, 0xAC, 0xF0, 0x9F, 0x98, 0x80]);
+        test.equal(utf8.read(valid, 0, valid.length), "A©€😀", "should still decode valid UTF-8 sequences");
 
         test.end();
     });
